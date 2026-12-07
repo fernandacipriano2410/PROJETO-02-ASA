@@ -1,0 +1,97 @@
+---
+- name: Configura o servidor Docker
+  hosts: all
+  become: true
+
+  tasks:
+    - name: Atualiza o sistema operacional
+      apt:
+        update_cache: yes
+        upgrade: yes
+
+    - name: Instala os pacotes necessarios
+      apt:
+        name:
+          - ca-certificates
+          - curl
+        state: present
+
+    - name: Cria o diretorio de chaves do APT
+      file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: '0755'
+
+    - name: Baixa a chave do repositorio Docker
+      get_url:
+        url: https://download.docker.com/linux/debian/gpg
+        dest: /etc/apt/keyrings/docker.asc
+        mode: '0644'
+
+    - name: Adiciona o repositorio Docker
+      apt_repository:
+        repo: 'deb [signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian bookworm stable'
+        filename: docker
+        state: present
+        update_cache: yes
+
+    - name: Instala o Docker e o Docker Compose v5
+      apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-buildx-plugin
+          - docker-compose-plugin=5.*
+        state: present
+
+    - name: Habilita o servico Docker
+      service:
+        name: docker
+        state: started
+        enabled: yes
+
+    - name: Verifica a versao do Docker Compose
+      command: docker compose version --short
+      register: compose_version
+      changed_when: false
+      failed_when: compose_version.rc != 0 or not (compose_version.stdout is match('^v?5[.]'))
+
+    - name: Cria o diretorio da aplicacao
+      file:
+        path: /opt/wordpress
+        state: directory
+        mode: '0755'
+
+    - name: Copia o arquivo docker-compose.yml
+      copy:
+        src: docker-compose.yml
+        dest: /opt/wordpress/docker-compose.yml
+        mode: '0644'
+
+    - name: Cria o arquivo de variaveis da aplicacao
+      copy:
+        dest: /opt/wordpress/.env
+        mode: '0600'
+        force: false
+        content: |
+          DATABASE_ROOT_PWD=rootpwd
+          DATABASE_USER_NAME=wordpress
+          DATABASE_USER_PWD=wordpresspwd
+          DATABASE_DB_NAME=wordpress
+      no_log: true
+
+    - name: Inicializa a aplicacao Docker
+      command: docker compose up -d
+      args:
+        chdir: /opt/wordpress
+
+    - name: Verifica se o Wordpress responde pelo Nginx
+      uri:
+        url: http://127.0.0.1:8080/
+        follow_redirects: none
+        status_code: [200, 301, 302, 303, 307, 308]
+      register: wordpress_http
+      until: wordpress_http.status | default(-1) in [200, 301, 302, 303, 307, 308]
+      retries: 30
+      delay: 5
